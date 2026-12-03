@@ -13374,6 +13374,197 @@ window.addEventListener('keydown', e => {
 (function () { const st = document.createElement('style'); st.textContent = '#pl-box [data-k].pl-selected{filter:drop-shadow(0 0 4px #f97316) drop-shadow(0 0 2px #f97316)}'; document.head.appendChild(st); })();
 </script>
 
+<script>
+/* =====================================================================
+   PATCH DR-34 (02/12/2026) — 3D (aba 11): água mais real por dentro dos
+   tubos e quadro que mostra o AUMENTO quando se mexe na chuva.
+   1. Água no tubo, no ramal e na galeria com material próprio (shader):
+      correnteza que corre no sentido do fluxo com a velocidade do cálculo
+      (V), mais escura no fundo e mais clara na superfície (água de chuva
+      turva), reflexo/brilho na superfície e espuma que aumenta com a
+      velocidade, quando o tubo está quase cheio ou em carga, e junto à
+      entrada e à saída do PV.
+   2. Partículas redondas (bolhas e sedimentos), não mais quadradinhos.
+   3. Quadro "Aumento da chuva" ao lado do botão de chuva: chuva em mm/h e
+      fator do projeto, vazão no deságue (projeto → agora, %), lâmina
+      máxima y/D, trechos acima do limite e em carga, e barras dos trechos
+      mais cheios (cinza = chuva do projeto, cor = agora, traço = limite);
+      mostra se a água está subindo ou descendo.
+   Só desenho: nenhum cálculo muda.
+   ===================================================================== */
+(function () {
+  if (typeof T3aguaDentro !== 'function') return;
+  const VS34 = 'varying vec3 vW; varying vec3 vN;\n' +
+    'void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }';
+  const FS34 = [
+    'uniform float uT, uV, uOp, uFoam, uSup, uLen, uLam, uYa, uYb, uQ;',
+    'uniform vec2 uDir, uA; uniform vec3 uCorF, uCorS, uLuz;',
+    'varying vec3 vW; varying vec3 vN;',
+    'float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }',
+    'float n1(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+    '  return mix(mix(h1(i), h1(i + vec2(1.0, 0.0)), f.x), mix(h1(i + vec2(0.0, 1.0)), h1(i + vec2(1.0, 1.0)), f.x), f.y); }',
+    'float fbm(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * n1(p); p *= 2.03; a *= 0.5; } return s; }',
+    'void main(){',
+    '  vec2 pr = vec2(-uDir.y, uDir.x), rel = vW.xz - uA;',
+    '  float al = dot(rel, uDir), ac = dot(rel, pr);',
+    '  float t = uT * (0.25 + 0.75 * uV);',
+    '  float st = fbm(vec2(al * 0.8 - t, ac * 5.0));',
+    '  float st2 = fbm(vec2(al * 2.4 - t * 1.3, ac * 10.0 + 3.1));',
+    '  float yInv = mix(uYa, uYb, clamp(al / max(uLen, 0.01), 0.0, 1.0));',
+    '  float prof = clamp((yInv + uLam - vW.y) / max(uLam, 0.05), 0.0, 1.0);',
+    '  vec3 c = mix(uCorS, uCorF, prof) * (0.62 + 0.7 * st);',
+    '  float lin = uQ > 0.5 ? smoothstep(0.55, 0.9, fbm(vec2(al * 0.35 - t * 0.9, ac * 16.0))) : 0.0;',
+    '  c += vec3(0.10, 0.12, 0.11) * lin * (0.4 + 0.6 * uSup);',
+    '  vec3 V = normalize(cameraPosition - vW), N = normalize(vN); if (dot(N, V) < 0.0) N = -N;',
+    '  if (uSup > 0.5 && uQ > 0.5) { float e = 0.08, b0 = fbm(vec2(al * 2.0 - t * 1.2, ac * 6.0)), bx = fbm(vec2((al + e) * 2.0 - t * 1.2, ac * 6.0)), by = fbm(vec2(al * 2.0 - t * 1.2, (ac + e) * 6.0));',
+    '    vec3 g = vec3(uDir.x, 0.0, uDir.y) * (bx - b0) + vec3(pr.x, 0.0, pr.y) * (by - b0); N = normalize(N - g * (2.5 + 2.0 * min(uV, 3.0)) / e * 0.08); }',
+    '  vec3 L = normalize(uLuz), H = normalize(L + V);',
+    '  float fr = pow(1.0 - max(dot(N, V), 0.0), 3.0);',
+    '  float dif = 0.6 + 0.4 * max(dot(N, L), 0.0);',
+    '  float spc = pow(max(dot(N, H), 0.0), 50.0) * uSup * 1.4;',
+    '  float ponta = max(1.0 - al / 1.5, 0.0) + max(1.0 - (uLen - al) / 1.5, 0.0);',
+    '  float fo = smoothstep(0.72 - 0.3 * uFoam - 0.25 * ponta, 0.98, st2) * clamp(uFoam + 0.8 * ponta, 0.0, 1.0) * (0.35 + 0.65 * uSup);',
+    '  c = c * dif + vec3(0.55, 0.65, 0.7) * fr * 0.5 * uSup + vec3(spc);',
+    '  c = mix(c, vec3(0.86, 0.9, 0.88), clamp(fo, 0.0, 0.85));',
+    '  float a = uOp * (0.7 + 0.3 * prof) + fo * 0.35 + fr * 0.2 * uSup;',
+    '  gl_FragColor = vec4(c, clamp(a, 0.0, 0.97));',
+    '  #include <tonemapping_fragment>',
+    '  #include <encodings_fragment>',
+    '}'].join('\n');
+  const lin = hx => new THREE.Color(hx).convertSRGBToLinear();
+  T3.agua34 = [];
+  function mat34(o, sup, A, B, L) {
+    const d = new THREE.Vector2(B.x - A.x, B.z - A.z); if (d.length() < 1e-6) d.set(1, 0); d.normalize();
+    const V = Math.max(0, +o.V || 0), cheio = o.carga || (o.D && o.lam >= o.D * 0.999);
+    const foam = Math.min(1, Math.max(0, (V - 1.2) / 3) + (cheio ? 0.45 : 0) + (o.yD > 0.75 ? 0.25 : 0));
+    const u = {uT: {value: 0}, uV: {value: Math.min(6, V)}, uOp: {value: o.op}, uFoam: {value: foam}, uSup: {value: sup ? 1 : 0.35},
+      uLen: {value: L}, uLam: {value: o.lam}, uQ: {value: (typeof T3q === 'object' && T3q.lv <= 1) ? 0 : 1}, uYa: {value: o.yInvA}, uYb: {value: o.yInvB},
+      uDir: {value: d}, uA: {value: new THREE.Vector2(A.x, A.z)},
+      uCorF: {value: lin(0x1f3d3a)}, uCorS: {value: lin(sup ? 0x7fb3ad : 0x5f948e)}, uLuz: {value: new THREE.Vector3(0.4, 1, 0.3)}};
+    const m = new THREE.ShaderMaterial({uniforms: u, vertexShader: VS34, fragmentShader: FS34, transparent: true, depthWrite: false, side: THREE.DoubleSide});
+    m.opacity = o.op; m.userData.agua34 = true;
+    T3.agua34.push(m);
+    return m;
+  }
+  const _dentro34 = T3aguaDentro;
+  T3aguaDentro = function (add, o) {
+    const novos = [];
+    const r = _dentro34(function (m, c) { if (c === 'agua' && m && m.isMesh) novos.push(m); return add.apply(this, arguments); }, o);
+    try {
+      const A = o.A, B = o.B, L = new THREE.Vector2(B.x - A.x, B.z - A.z).length();
+      novos.forEach(m => {
+        const l = m.userData.lv, sup = l && l.kind === 'surfseg';
+        const op = sup ? 0.75 : Math.max(0.5, o.op || 0.55);
+        const mt = mat34(Object.assign({}, o, {op}), sup, A, B, L);
+        const old = m.material; m.material = mt; if (old && old.dispose) old.dispose();
+        m.userData.u34 = mt.uniforms;
+        m.onBeforeRender = function () { mt.uniforms.uOp.value = mt.opacity; };
+      });
+    } catch (e) { console.warn('DR-34', e); }
+    return r;
+  };
+  // nível subindo/descendo: a cor da profundidade acompanha a lâmina
+  const _lv34 = T3lvApply;
+  T3lvApply = function (m) {
+    const r = _lv34.apply(this, arguments);
+    const u = m && m.userData && m.userData.u34, l = m && m.userData && m.userData.lv;
+    if (u && l) u.uLam.value = Math.max(0.005, l.cur);
+    return r;
+  };
+  // partículas redondas e macias (bolhas / sedimentos)
+  function bolha34() {
+    if (T3.bolha34) return T3.bolha34;
+    const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(235,248,255,.85)'); gr.addColorStop(0.75, 'rgba(210,235,245,.35)'); gr.addColorStop(1, 'rgba(210,235,245,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(32, 32, 30, 0, Math.PI * 2); g.fill();
+    return (T3.bolha34 = new THREE.CanvasTexture(cv));
+  }
+  const _part34 = window.T3particles;
+  window.T3particles = function (pos, seg, n, kind, scale, color, V) {
+    const p = _part34.apply(this, arguments);
+    try { const m = p.pts.material; m.map = bolha34(); m.alphaTest = 0.02; m.depthWrite = false; m.opacity = kind === 'tr' ? 0.75 : 0.85;
+      if (kind === 'tr') m.color.set(0xdff4f2); m.needsUpdate = true; } catch (e) {}
+    return p;
+  };
+
+  /* ---------- quadro "Aumento da chuva" ---------- */
+  const f2 = (v, d) => (typeof fmt === 'function' ? fmt(v, d) : (+v).toFixed(d));
+  function met34() {
+    if (!R || !R.ordem) return null;
+    const out = new Set(R.outlets || []), lim = +(P.crit && P.crit.yD) || 0.75;
+    let Q = 0, yMax = 0, nAc = 0, nCg = 0; const tr = {};
+    R.ordem.forEach(t => { const r = R.tr[t.id]; if (!r) return;
+      if (out.has(t.j) && isNum(r.Q)) Q += r.Q;
+      const cg = !!(r.h && r.h.carga), yd = cg ? 1 : (r.h && isNum(r.h.yD) ? r.h.yD : 0);
+      tr[t.id] = {yd, cg}; yMax = Math.max(yMax, yd); if (cg) nCg++; else if (yd > lim + 1e-9) nAc++; });
+    return {Q, yMax, nAc, nCg, tr, lim, i: idf(P.crit.tcMin), f: RAIN_FATOR};
+  }
+  function chave34() { try { return JSON.stringify([P.trechos, P.bls.length, P.bacias && P.bacias.length, P.idf, P.crit && P.crit.tr, P.crit && P.crit.tcMin]); } catch (e) { return String(Math.random()); } }
+  function base34() {
+    const k = chave34();
+    if (T3.base34 && T3.base34.k === k) return T3.base34.m;
+    let m;
+    if (RAIN_FATOR === 1) m = met34();
+    else { const f = RAIN_FATOR; try { RAIN_FATOR = 1; calc(); m = met34(); } finally { RAIN_FATOR = f; calc(); } }
+    T3.base34 = {k, m}; return m;
+  }
+  function cor34(yd, cg, lim) { return cg ? '#ff4d4d' : yd > lim + 1e-9 ? '#ff9a3c' : '#5fd0f0'; }
+  function ydTxt(x) { return x.cg ? 'em carga' : f2(x.yd * 100, 0) + ' %'; }
+  function painel34() {
+    const el = document.getElementById('t3-med34'); if (!el) return;
+    const bx = el.parentElement, cp = !!(bx && ((bx.clientWidth || 999) < 700 || bx.classList.contains('t3-compacto')));
+    el.style.left = cp ? '92px' : '174px'; el.style.top = cp ? '100px' : '52px'; el.style.width = cp ? 'auto' : '300px'; el.style.maxWidth = cp ? 'calc(100% - 104px)' : 'calc(100% - 190px)';
+    let b, a; try { a = met34(); b = base34(); } catch (e) { return; }
+    if (!a || !b) return;
+    const fech = !!T3.med34Fech, mud = Math.abs(a.f - 1) > 1e-6;
+    const dQ = b.Q > 1e-9 ? (a.Q / b.Q - 1) * 100 : 0, seta = v => v > 0.5 ? '▲' : v < -0.5 ? '▼' : '';
+    const linha = (rot, v0, v1, extra) => `<div style="display:flex;justify-content:space-between;gap:.6rem"><span style="opacity:.8">${rot}</span><span style="white-space:nowrap">${mud ? v0 + ' → ' : ''}<b>${v1}</b>${extra || ''}</span></div>`;
+    const ids = Object.keys(a.tr).sort((p, q) => a.tr[q].yd - a.tr[p].yd).slice(0, 5);
+    const barras = ids.map(id => { const x = a.tr[id], x0 = b.tr[id] || {yd: 0, cg: false}, c = cor34(x.yd, x.cg, a.lim);
+      return `<div style="display:flex;align-items:center;gap:.35rem;margin-top:3px"><span style="width:2.6rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(id)}</span>
+        <div style="position:relative;flex:1;height:10px;border-radius:5px;background:rgba(255,255,255,.12);min-width:70px">
+          ${mud ? `<div style="position:absolute;left:0;top:3px;height:4px;border-radius:2px;width:${Math.min(100, x0.yd * 100)}%;background:rgba(220,225,230,.55)"></div>` : ''}
+          <div style="position:absolute;left:0;top:0;height:10px;border-radius:5px;width:${Math.min(100, x.yd * 100)}%;background:${c};opacity:.85;transition:width .4s"></div>
+          <div title="limite y/D" style="position:absolute;top:-2px;bottom:-2px;width:2px;left:${Math.min(100, a.lim * 100)}%;background:#fff"></div></div>
+        <span style="width:4.2rem;text-align:right;white-space:nowrap;color:${c}">${ydTxt(x)}</span></div>`; }).join('');
+    el.innerHTML = `<div data-t="h" style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;cursor:pointer"><b>💧 ${mud ? 'Aumento da chuva' : 'Chuva do projeto'}</b><span id="t3-med34-dir" style="opacity:.9"></span><span style="opacity:.7">${fech ? '▸' : '▾'}</span></div>` +
+      (fech ? `<div>${f2(a.i, 0)} mm/h · ×${f2(a.f, 2)}${mud ? ' · Q ' + (dQ >= 0 ? '+' : '') + f2(dQ, 0) + ' %' : ''}</div>` :
+      linha('Chuva', f2(b.i, 0), f2(a.i, 0) + ' mm/h', mud ? ` <span style="opacity:.75">(×${f2(a.f, 2)})</span>` : '') +
+      linha('Vazão no deságue', f2(b.Q, 3), f2(a.Q, 3) + ' m³/s', mud ? ` <span style="color:${dQ > 0 ? '#ff9a3c' : '#7ed957'}">${seta(dQ)} ${dQ >= 0 ? '+' : ''}${f2(dQ, 0)} %</span>` : '') +
+      linha('Lâmina máx. (y/D)', b.yMax >= 1 ? 'cheio' : f2(b.yMax * 100, 0) + ' %', a.yMax >= 1 ? 'cheio' : f2(a.yMax * 100, 0) + ' %') +
+      linha('Acima do limite / em carga', b.nAc + ' / ' + b.nCg, a.nAc + ' / ' + a.nCg) +
+      `<div style="margin-top:.35rem;opacity:.8">Trechos mais cheios ${mud ? '(cinza = projeto)' : ''} · traço = limite ${f2(a.lim * 100, 0)} %</div>${barras}`);
+    const h = el.querySelector('[data-t="h"]'); if (h) h.onclick = e => { e.stopPropagation(); T3.med34Fech = !T3.med34Fech; painel34(); };
+  }
+  function caixa34(box) {
+    if (!box || document.getElementById('t3-med34')) return;
+    const c = document.createElement('div'); c.id = 't3-med34';
+    const comp = box.classList.contains('t3-compacto') || (box.clientWidth || 999) < 700;
+    if (comp && T3.med34Fech == null) T3.med34Fech = true;
+    c.style.cssText = 'position:absolute;left:174px;top:52px;z-index:6;width:300px;max-width:calc(100% - 190px);background:rgba(20,30,40,.78);border:1px solid rgba(255,255,255,.3);border-radius:8px;padding:.4rem .55rem;color:#e8ecf1;font-size:.72rem;line-height:1.35;user-select:none;-webkit-user-select:none';
+    ['pointerdown', 'wheel', 'touchstart'].forEach(ev => c.addEventListener(ev, e => e.stopPropagation(), {passive: true}));
+    if (!document.getElementById('t3-med34-css')) { const st = document.createElement('style'); st.id = 't3-med34-css';
+      st.textContent = '#t3-box.t3-compacto #t3-med34{left:92px;top:100px;width:auto;max-width:calc(100% - 104px)}'; document.head.appendChild(st); }
+    box.appendChild(c); painel34();
+  }
+  const _st34 = window.T3start;
+  window.T3start = function (box) { const r = _st34.apply(this, arguments); try { if (T3.renderer) caixa34(box); } catch (e) {} return r; };
+  const _b34 = T3build;
+  T3build = function () { T3.agua34 = []; const r = _b34.apply(this, arguments); try { painel34(); } catch (e) {} return r; };
+  // tempo da correnteza e indicação "subindo / descendo"
+  const _an34 = window.T3animate;
+  window.T3animate = function (t) {
+    _an34(t);
+    if (!T3.scene) return;
+    if (T3.anim) (T3.agua34 || []).forEach(m => { m.uniforms.uT.value = t; });
+    if ((T3.fr34 = (T3.fr34 || 0) + 1) % 8) return;
+    let s = 0, n = 0; (T3.objs || []).forEach(o => { const l = o.userData && o.userData.lv; if (l && Math.abs(l.h - l.cur) > 0.003) { s += l.h - l.cur; n++; } });
+    const d = document.getElementById('t3-med34-dir');
+    if (d) { const tx = n ? (s > 0 ? '<span style="color:#ff9a3c">▲ água subindo</span>' : '<span style="color:#7ed957">▼ água descendo</span>') : ''; if (d.innerHTML !== tx) d.innerHTML = tx; }
+  };
+})();
+</script>
 <!-- GUIA-IA:INICIO — skill e guia de cálculos da Drenagem Pluvial 2 guardados no programa (não aparecem na tela).
      Para IAs e projetistas: leia #guia-ia-skill (como trabalhar no programa) e #guia-ia-calculos (fórmulas, critérios, normas, decisões).
      Gerado por scripts/embutir_guia.py a partir de .claude/skills/drenagem/. -->
