@@ -13449,6 +13449,7 @@ window.addEventListener('keydown', e => {
   const _dentro34 = T3aguaDentro;
   T3aguaDentro = function (add, o) {
     const novos = [];
+    try { if (o.key && !o.semSup) (T3.geo34 = T3.geo34 || {})[o.key] = {A: o.A.clone(), B: o.B.clone(), yInvA: o.yInvA, yInvB: o.yInvB}; } catch (e) {}
     const r = _dentro34(function (m, c) { if (c === 'agua' && m && m.isMesh) novos.push(m); return add.apply(this, arguments); }, o);
     try {
       const A = o.A, B = o.B, L = new THREE.Vector2(B.x - A.x, B.z - A.z).length();
@@ -13511,10 +13512,121 @@ window.addEventListener('keydown', e => {
   }
   function cor34(yd, cg, lim) { return cg ? '#ff4d4d' : yd > lim + 1e-9 ? '#ff9a3c' : '#5fd0f0'; }
   function ydTxt(x) { return x.cg ? 'em carga' : f2(x.yd * 100, 0) + ' %'; }
+  /* ---------- DR-35: tamanho necessário para a chuva do 3D e sugestão de galeria ----------
+     Para cada trecho que não atende à chuva atual (y/D acima do limite ou em carga):
+     - tubo: o menor Ø comercial que leva a vazão com lâmina ≤ y/D máx. (escolheD), nunca menor
+       que o atual nem que o de montante;
+     - se nenhum tubo atende → galeria de aduelas (galSec23, a de menor altura);
+     - se o tubo novo for ≥ Ø1200 e afundar algum PV do trecho acima de P.crit.profComp (3,0 m), ou
+       for ≥ Ø1500 → SUGERE a galeria de menor altura que leva a vazão (menos escavação);
+     - a jusante de uma galeria tudo é galeria, sem diminuir (regra DR-23).
+     Só mostra (quadro + contorno laranja no desenho). Aplicar = botão, com confirmação e ↶. */
+  function sug34() {
+    if (!R || !R.ordem || typeof escolheD !== 'function') return [];
+    const c = P.crit, lim = +c.yD || 0.75, espF = +c.espF || 0.10, pc = typeof lim23 === 'function' ? lim23() : 3.0;
+    const gs = (Q, S, min) => typeof galSec23 === 'function' ? galSec23(Q, S, min) : null;
+    const res = {}, tr = id => P.trechos.find(x => x.id === id);
+    for (let it = 0; it < 3; it++) R.ordem.forEach(t0 => {
+      const t = tr(t0.id), r = R.tr[t0.id]; if (!t || !r || !(r.Q > 0) || !isNum(r.S) || !(r.S > 0)) return;
+      const ups = R.ordem.filter(u => u.j === t.m).map(u => res[u.id]).filter(Boolean), g0 = galOf(t), D0 = num(t.D) || 0;
+      const limH = h => (typeof yDlim === 'function' && h && !h.carga && isNum(h.V)) ? Math.min(lim, yDlim(h)) : lim;
+      const upG = ups.filter(x => x.g), falha = !!(r.h && (r.h.carga || (isNum(r.h.yD) && r.h.yD > limH(r.h) + 5e-4)));
+      if (g0 || upG.length) {
+        const min = {N: Math.max(g0 ? g0.N : 1, ...upG.map(x => x.g.N)), B: Math.max(g0 ? g0.B : 0, ...upG.map(x => x.g.B)), H: Math.max(g0 ? g0.H : 0, ...upG.map(x => x.g.H))};
+        const mudaMin = !g0 || min.N > g0.N || min.B > g0.B + 1e-6 || min.H > g0.H + 1e-6;
+        if (!falha && !mudaMin) { res[t.id] = {id: t.id, g: g0, igual: true}; return; }
+        const g = gs(r.Q, r.S, min) || Object.assign({N: min.N, B: min.B, H: min.H}, {jus: true});
+        res[t.id] = {id: t.id, g, de: secLbl(t), Q: r.Q, motivo: g0 ? 'galeria maior' : 'a jusante de galeria (regra: a galeria segue até o deságue)'}; return;
+      }
+      const Dmin = Math.max(D0, ...ups.filter(x => !x.g).map(x => x.D || 0));
+      if (!falha && D0 >= Dmin) { res[t.id] = {id: t.id, D: D0, igual: true}; return; }
+      const nd = escolheD(r.Q, r.S, Dmin), h = partFlow(r.Q, nd, r.S, c.nTubo);
+      if (h.carga || h.yD == null || h.yD > limH(h) + 1e-9) { res[t.id] = {id: t.id, g: gs(r.Q, r.S, {N: 1}) || {N: 4, B: GAL_PAD[GAL_PAD.length - 1][0], H: GAL_PAD[GAL_PAD.length - 1][1]}, de: secLbl(t), Q: r.Q, motivo: 'nenhum tubo até Ø' + DIAMS[DIAMS.length - 1] + ' leva a vazão'}; return; }
+      const o = {id: t.id, D: nd, de: 'Ø' + D0, Q: r.Q, yD: h.yD};
+      // profundidade: o tubo maior desce a geratriz inferior (o topo fica no recobrimento)
+      const dz = (nd - D0) / 1000 * (1 + 2 * espF), pm = ((R.pv[t.m] || {}).prof || 0) + dz, pj = ((R.pv[t.j] || {}).prof || 0) + dz;
+      o.prof = Math.max(pm, pj);
+      if (nd >= 1200 && (o.prof > pc || nd >= 1500)) {
+        const g = gs(r.Q, r.S, {N: 1});
+        if (g) { const eg = typeof galEspPad === 'function' ? galEspPad(g.B, g.H) : 0.15, ganho = nd / 1000 * (1 + 2 * espF) - (g.H + 2 * eg);
+          if (ganho >= 0.25) o.alt = Object.assign({}, g, {ganho, prof: o.prof - ganho}); }
+      }
+      res[t.id] = o;
+    });
+    return R.ordem.map(t => res[t.id]).filter(x => x && !x.igual);
+  }
+  const gNome = g => (g.N > 1 ? g.N + '×' : '') + '□' + f2(g.B, 2) + '×' + f2(g.H, 2);
+  function aplicar34(comGal) {
+    const L = sug34(); if (!L.length) { toast('Os tubos já atendem a esta chuva'); return; }
+    const i = idf(P.crit.tcMin), f = RAIN_FATOR, nG = L.filter(s => s.g || (comGal && s.alt)).length;
+    if (!confirm('Aplicar os tamanhos para a chuva do 3D (' + f2(i, 0) + ' mm/h' + (Math.abs(f - 1) > 1e-3 ? ', ' + f2(f, 2) + '× a chuva de projeto' : '') + ')?\n\n' +
+      L.length + ' trecho(s): ' + (L.length - nG) + ' tubo(s) maior(es)' + (nG ? ' e ' + nG + ' galeria(s) de aduelas' : '') + '.\n' +
+      'As cotas são refeitas até o deságue (o tubo maior desce a rede). Você pode desfazer (↶).' +
+      (Math.abs(f - 1) > 1e-3 ? '\n\nAtenção: o memorial continua com a chuva de projeto da aba 2.' : ''))) return;
+    if (typeof T3histProj === 'function') T3histProj();
+    const antes = JSON.stringify(P);
+    try {
+      gerSemUI(() => {
+        L.forEach(s => { const t = P.trechos.find(x => x.id === s.id); if (!t) return;
+          const g = s.g || (comGal && s.alt);
+          if (g) setGal23(t, g); else { t.D = s.D; normSec(t); }
+          t.iFix = ''; });
+        if (typeof galJus23 === 'function') galJus23();
+        if (typeof T3diamPrimeiro === 'function') T3diamPrimeiro(); else { autoCotas(true); calc(); }
+        // o tubo maior muda a velocidade e a perda no PV: refaz as cotas até os degraus atenderem (máx. 4 vezes)
+        for (let k = 0; k < 4 && R.checks.some(c => c.st === 'err' && /^Degrau /.test(c.par)); k++) { autoCotas(true); calc(); }
+      });
+    } catch (e) { P = migrate(JSON.parse(antes)); calc(); T3build(); toast('Não foi possível aplicar: ' + e.message); return; }
+    if (JSON.stringify(P) === antes) { calc(); T3build(); return; }
+    if (typeof T3HIST === 'object') { T3HIST.des.push(antes); if (T3HIST.des.length > 10) T3HIST.des.shift(); T3HIST.ref = []; }
+    save(); calc(); if (typeof refreshRes === 'function') refreshRes(); T3build(); if (typeof T3dimUI === 'function') T3dimUI();
+    const n1 = typeof T3nAlertas === 'function' ? T3nAlertas() : 0;
+    const nBL = R.checks.filter(c => c.st === 'err' && /sarjeta|da BL/i.test(c.par)).length;
+    toast('Tamanhos aplicados em ' + L.length + ' trecho(s). ' + (n1 ? n1 + ' alerta(s) de enchimento ainda — veja a aba 13.' : 'Nenhum tubo acima do limite.') +
+      (nBL ? ' A sarjeta ainda tem ' + nBL + ' erro(s) de caixa (água passando direto): use 🛠 Redimensionar, que acrescenta caixas.' : '') + ' Use ↶ para desfazer.');
+  }
+  window.aplicar34 = aplicar34; window.sug34 = sug34;
+  // contorno laranja do tamanho necessário, em volta do tubo atual
+  function fantasma34() {
+    if (!T3.scene || !T3.geo34) return;
+    const L = sug34(); if (!L.length) return;
+    const mt = new THREE.MeshBasicMaterial({color: 0xffa040, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide});
+    const ln = new THREE.LineBasicMaterial({color: 0xffb060, transparent: true, opacity: 0.85});
+    L.forEach(s => {
+      const k = T3.geo34['tr:' + s.id]; if (!k) return;
+      const espF = +P.crit.espF || 0.10, g = s.g;
+      const Hn = g ? g.H : s.D / 1000, A = k.A.clone(), B = k.B.clone(); A.y = k.yInvA + Hn / 2; B.y = k.yInvB + Hn / 2;
+      let m;
+      if (g) { const dir = new THREE.Vector3().subVectors(B, A), e = typeof galEspPad === 'function' ? galEspPad(g.B, g.H) : 0.15;
+        m = new THREE.Mesh(new THREE.BoxGeometry(g.N * g.B + (g.N + 1) * e, g.H + 2 * e, dir.length()), mt);
+        m.position.copy(A).add(B).multiplyScalar(0.5); T3basis(m, dir, false); }
+      else m = T3link(A, B, s.D / 1000 * (0.5 + espF), mt);
+      const ed = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 20), ln); m.add(ed);
+      m.userData.comp = 'tubo'; m.renderOrder = 3; T3.scene.add(m); T3.objs.push(m);
+    });
+  }
+  function secao35(mud) {
+    const L0 = sug34(); if (!L0.length) return '';
+    const rk = s => s.g ? (s.g.jus ? 1 : 0) : s.alt ? 2 : 3;
+    const L = L0.slice().sort((a, b) => rk(a) - rk(b) || (rk(a) === 2 ? b.alt.ganho - a.alt.ganho : (b.D || 0) - (a.D || 0)));
+    const nG = L.filter(s => s.g).length, nA = L.filter(s => s.alt).length, nT = L.length - nG;
+    const resumo = `<div style="margin-top:2px">${L.length} trecho(s): <b>${nT}</b> tubo(s) maior(es)` + (nA ? `, dos quais <b style="color:#9fe0ff">${nA}</b> com galeria sugerida` : '') + (nG ? ` · <b style="color:#ffb060">${nG}</b> galeria(s) necessária(s)` : '') + '</div>';
+    const lin = resumo + L.slice(0, 6).map(s => {
+      const para = s.g ? gNome(s.g) : 'Ø' + s.D;
+      let t = `<div style="margin-top:2px"><b>${esc(s.id)}</b> ${esc(s.de)} → <b style="color:#ffb060">${para}</b>` + (s.g && s.motivo ? ` <span style="opacity:.75">(${esc(s.motivo)})</span>` : '') + '</div>';
+      if (s.alt) t += `<div style="margin:1px 0 0 .8rem;color:#9fe0ff">💡 galeria ${gNome(s.alt)}: ${f2(s.alt.ganho, 2)} m mais rasa (PV ${f2(s.prof, 2)} → ${f2(s.alt.prof, 2)} m)</div>`;
+      return t; }).join('') + (L.length > 6 ? `<div style="opacity:.75">… e mais ${L.length - 6} trecho(s)</div>` : '');
+    const temAlt = L.some(s => s.alt);
+    return `<div style="margin-top:.45rem;padding-top:.35rem;border-top:1px solid rgba(255,255,255,.2)"><b>🔧 Tamanho necessário para esta chuva</b>
+      <div style="opacity:.75">contorno laranja no desenho · nada é mudado sem você aplicar</div>${lin}
+      <div style="display:flex;gap:.35rem;flex-wrap:wrap;margin-top:.4rem">
+        <button type="button" data-a="t" style="cursor:pointer;border:0;border-radius:6px;padding:.25rem .5rem;background:#ff8a2e;color:#fff;font-size:.72rem;font-weight:600">🛠 Aplicar ${temAlt ? 'só tubos' : 'tamanhos'}</button>
+        ${temAlt ? '<button type="button" data-a="g" style="cursor:pointer;border:0;border-radius:6px;padding:.25rem .5rem;background:#2f8fd8;color:#fff;font-size:.72rem;font-weight:600">🛠 Aplicar com galerias</button>' : ''}</div></div>`;
+  }
   function painel34() {
     const el = document.getElementById('t3-med34'); if (!el) return;
     const bx = el.parentElement, cp = !!(bx && ((bx.clientWidth || 999) < 700 || bx.classList.contains('t3-compacto')));
-    el.style.left = cp ? '92px' : '174px'; el.style.top = cp ? '100px' : '52px'; el.style.width = cp ? 'auto' : '300px'; el.style.maxWidth = cp ? 'calc(100% - 104px)' : 'calc(100% - 190px)';
+    el.style.left = cp ? '92px' : '174px'; el.style.top = cp ? '100px' : '52px'; el.style.width = cp ? 'auto' : '300px'; el.style.maxWidth = cp ? 'calc(100% - 104px)' : 'calc(100% - 190px)'; el.style.maxHeight = cp ? 'calc(100% - 230px)' : 'calc(100% - 70px)'; el.style.overflowY = 'auto';
     let b, a; try { a = met34(); b = base34(); } catch (e) { return; }
     if (!a || !b) return;
     const fech = !!T3.med34Fech, mud = Math.abs(a.f - 1) > 1e-6;
@@ -13529,12 +13641,13 @@ window.addEventListener('keydown', e => {
           <div title="limite y/D" style="position:absolute;top:-2px;bottom:-2px;width:2px;left:${Math.min(100, a.lim * 100)}%;background:#fff"></div></div>
         <span style="width:4.2rem;text-align:right;white-space:nowrap;color:${c}">${ydTxt(x)}</span></div>`; }).join('');
     el.innerHTML = `<div data-t="h" style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;cursor:pointer"><b>💧 ${mud ? 'Aumento da chuva' : 'Chuva do projeto'}</b><span id="t3-med34-dir" style="opacity:.9"></span><span style="opacity:.7">${fech ? '▸' : '▾'}</span></div>` +
-      (fech ? `<div>${f2(a.i, 0)} mm/h · ×${f2(a.f, 2)}${mud ? ' · Q ' + (dQ >= 0 ? '+' : '') + f2(dQ, 0) + ' %' : ''}</div>` :
+      (fech ? `<div>${f2(a.i, 0)} mm/h · ×${f2(a.f, 2)}${mud ? ' · Q ' + (dQ >= 0 ? '+' : '') + f2(dQ, 0) + ' %' : ''}${(n35 => n35 ? ' · <span style="color:#ffb060">🔧 ' + n35 + ' trecho(s) a aumentar</span>' : '')(sug34().length)}</div>` :
       linha('Chuva', f2(b.i, 0), f2(a.i, 0) + ' mm/h', mud ? ` <span style="opacity:.75">(×${f2(a.f, 2)})</span>` : '') +
       linha('Vazão no deságue', f2(b.Q, 3), f2(a.Q, 3) + ' m³/s', mud ? ` <span style="color:${dQ > 0 ? '#ff9a3c' : '#7ed957'}">${seta(dQ)} ${dQ >= 0 ? '+' : ''}${f2(dQ, 0)} %</span>` : '') +
       linha('Lâmina máx. (y/D)', b.yMax >= 1 ? 'cheio' : f2(b.yMax * 100, 0) + ' %', a.yMax >= 1 ? 'cheio' : f2(a.yMax * 100, 0) + ' %') +
       linha('Acima do limite / em carga', b.nAc + ' / ' + b.nCg, a.nAc + ' / ' + a.nCg) +
-      `<div style="margin-top:.35rem;opacity:.8">Trechos mais cheios ${mud ? '(cinza = projeto)' : ''} · traço = limite ${f2(a.lim * 100, 0)} %</div>${barras}`);
+      `<div style="margin-top:.35rem;opacity:.8">Trechos mais cheios ${mud ? '(cinza = projeto)' : ''} · traço = limite ${f2(a.lim * 100, 0)} %</div>${barras}` + secao35(mud));
+    el.querySelectorAll('button[data-a]').forEach(bt => bt.onclick = e => { e.stopPropagation(); aplicar34(bt.dataset.a === 'g'); });
     const h = el.querySelector('[data-t="h"]'); if (h) h.onclick = e => { e.stopPropagation(); T3.med34Fech = !T3.med34Fech; painel34(); };
   }
   function caixa34(box) {
@@ -13549,9 +13662,9 @@ window.addEventListener('keydown', e => {
     box.appendChild(c); painel34();
   }
   const _st34 = window.T3start;
-  window.T3start = function (box) { const r = _st34.apply(this, arguments); try { if (T3.renderer) caixa34(box); } catch (e) {} return r; };
+  window.T3start = function (box) { const r = _st34.apply(this, arguments); try { if (T3.renderer) { caixa34(box); if (!T3.objs.some(o => o.renderOrder === 3)) fantasma34(); } } catch (e) {} return r; };
   const _b34 = T3build;
-  T3build = function () { T3.agua34 = []; const r = _b34.apply(this, arguments); try { painel34(); } catch (e) {} return r; };
+  T3build = function () { T3.agua34 = []; T3.geo34 = {}; const r = _b34.apply(this, arguments); try { fantasma34(); } catch (e) { console.warn('DR-35', e); } try { painel34(); } catch (e) {} return r; };
   // tempo da correnteza e indicação "subindo / descendo"
   const _an34 = window.T3animate;
   window.T3animate = function (t) {
